@@ -2,14 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWebWearable } from '../src/services/webBluetooth.ts';
 import type { WebDevice } from '../src/services/webBluetooth.ts';
+import { BOARD_AUDIO } from '../src/services/boardAudio.ts';
+import { packet } from './board-audio.test.ts';
 import { pcmToWav } from '../src/services/audio.ts';
 
-function setup() {
+function setup(source: 'phone' | 'board' = 'phone') {
   let starts = 0; let stops = 0;
   const microphone = Object.assign(new EventTarget(), {
     properties: { notify: true }, value: undefined as DataView | undefined,
     async startNotifications() { starts++; return this; },
     async stopNotifications() { stops++; return this; },
+  });
+  const modes: number[] = [];
+  const boardAudio = Object.assign(new EventTarget(), {
+    properties: { notify: true }, value: undefined as DataView | undefined,
+    async writeValueWithResponse(value: Uint8Array) { modes.push(...value); },
+    async startNotifications() { return this; }, async stopNotifications() { return this; },
   });
   const device = Object.assign(new EventTarget(), {
     id: 'test-board', name: 'TIBBY_peripheral',
@@ -19,6 +27,7 @@ function setup() {
         async getPrimaryService(uuid: string) {
           assert.equal(uuid, '0000180d-0000-1000-8000-00805f9b34fb');
           return { async getCharacteristic(uuid: string) {
+            if (uuid === BOARD_AUDIO) return boardAudio;
             assert.equal(uuid, '00002a37-0000-1000-8000-00805f9b34fb');return microphone;
           } };
         },
@@ -30,9 +39,13 @@ function setup() {
     assert.deepEqual(options.filters, [{ name: 'TIBBY_peripheral' }]);
     assert.deepEqual(options.optionalServices, ['0000180d-0000-1000-8000-00805f9b34fb']);
     return device;
-  } }, pcmToWav);
+  } }, pcmToWav, source);
   const send = (value: DataView) => { microphone.value = value;microphone.dispatchEvent(new Event('characteristicvaluechanged')); };
-  return { wearable, microphone, device, send, starts: () => starts, stops: () => stops };
+  const sendBoard = (packet: Uint8Array) => {
+    boardAudio.value = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+    boardAudio.dispatchEvent(new Event('characteristicvaluechanged'));
+  };
+  return { wearable, microphone, boardAudio, modes, device, send, sendBoard, starts: () => starts, stops: () => stops };
 }
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -95,4 +108,35 @@ test('PCB controls require explicit START/STOP and stop listening after disarm',
   f.send(new DataView(new TextEncoder().encode('START').buffer));
   assert.deepEqual(commands, ['start', 'stop']);
   await f.wearable.destroy();
+});
+
+
+test('board mode selects firmware source and isolates button controls from framed PCM', async () => {
+  const f = setup('board'); await f.wearable.scan(); await f.wearable.connect(f.device.id, () => {});
+  assert.deepEqual(f.modes, [1]);
+  const commands: string[] = []; let wav: Uint8Array | undefined;
+  const disarm = f.wearable.listenControls((command) => commands.push(command), assert.ifError);
+  await flush();
+  f.send(new DataView(new TextEncoder().encode('START\n').buffer));
+  f.wearable.capture({ progress() {}, complete(value) { wav = value; }, error: assert.ifError });
+  await flush();
+  f.sendBoard(packet(1, 0, [1, 0, 2, 0]));
+  // STOP alone cannot turn a truncated transfer into a valid WAV.
+  f.send(new DataView(new TextEncoder().encode('STOP').buffer));
+  assert.equal(wav, undefined);
+  f.sendBoard(packet(2, 1));
+  assert.deepEqual(commands, ['start', 'stop']);
+  assert.deepEqual(wav?.slice(44), new Uint8Array([1, 0, 2, 0]));
+  await flush();
+  // Completing PCM capture leaves PCB controls armed for another interaction.
+  f.send(new DataView(new TextEncoder().encode('START\n').buffer));
+  assert.deepEqual(commands, ['start', 'stop', 'start']);
+  disarm(); await f.wearable.destroy();
+});
+
+test('board mode disconnect cancels partial PCM instead of completing an upload', async () => {
+  const f = setup('board'); await f.wearable.scan(); await f.wearable.connect(f.device.id, () => {});
+  f.wearable.capture({ progress() {}, complete() { assert.fail('Partial board upload'); }, error: assert.ifError });
+  await flush(); f.sendBoard(packet(1, 0, [1, 0])); f.device.gatt.disconnect();
+  f.sendBoard(packet(2, 1)); await f.wearable.destroy();
 });

@@ -160,6 +160,13 @@ with the team's key. Tests use mocked upstream responses and incur no model usag
 Official references: [UF text API](https://docs.ai.it.ufl.edu/docs/navigator_toolkit/capabilities/text_generation/)
 and [UF transcription API](https://docs.ai.it.ufl.edu/docs/navigator_toolkit/capabilities/speech_to_text/).
 
+## Optional PCB microphone
+
+Phone-microphone testing remains the default. A board-audio app build uses
+`EXPO_PUBLIC_AUDIO_SOURCE=board` with the updated mic-equipped firmware and
+feeds the same WAV upload endpoints; no backend format change is required.
+See [dual audio setup and firmware merge guide](../docs/PCB_DUAL_AUDIO.md).
+
 ## Playback
 
 This version returns text and sources; `expo-speech` generates speech on the phone

@@ -1,5 +1,10 @@
 # Micless PCB + companion microphone
 
+For the updated firmware supporting both phone and PCB audio, see
+[PCB_DUAL_AUDIO.md](PCB_DUAL_AUDIO.md). The original patch below is retained
+for older micless-only checkouts; the dual-audio patch supersedes it.
+
+
 Firmware inspected: `https://github.com/jdados/tibby`, main commit
 `08e1b3a459b9f2dc9beab9d95399f58991c60018`.
 

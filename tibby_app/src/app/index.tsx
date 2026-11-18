@@ -6,6 +6,7 @@ import { createRequestGuard } from '../domain';
 import type { Answer, Turn } from '../domain';
 import { backend } from '../services/backend';
 import { createWearable } from '../services/wearable';
+import { audioSource } from '../services/audioSource';
 import { createPhoneMicrophone } from '../services/phoneMicrophone';
 import type { Capture, WearableDevice } from '../services/wearableTypes';
 import { useAudioOutput } from '../hooks/useAudioOutput';
@@ -205,14 +206,17 @@ export default function Home() {
   }
   async function armMicrophone() {
     try {
-      setError(''); await microphone.authorize();
+      setError(''); if (audioSource === 'phone') await microphone.authorize();
       if (alive.current) setArmed(true);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Microphone permission failed.'); }
   }
   useEffect(() => {
     commandHandler.current = async (command) => {
       if (!armed || AppState.currentState === 'background') return;
-      if (command === 'stop') { micCapture.current?.stop(); micCapture.current = null; return; }
+      if (command === 'stop') {
+        if (audioSource === 'phone') { micCapture.current?.stop(); micCapture.current = null; }
+        return;
+      }
       if (!armed || !conversationId || busy || micCapture.current || !api.current.supportsAudio) return;
       const version = ++micVersion.current;
       await stopPlayback();
@@ -228,20 +232,21 @@ export default function Home() {
         micCapture.current = null; setRecording(false); setBusy(false); setPhase('error'); setError(cause.message);
       };
       try {
-        const capture = await microphone.start({
-          progress: (value) => { if (current()) setSeconds(value); },
+        const callbacks = {
+          progress: (value: number) => { if (current()) setSeconds(value); },
           error: fail,
-          complete: (wav) => {
+          complete: (wav: Uint8Array) => {
             if (!current()) return;
             micCapture.current = null; setRecording(false); setPhase('sending');
             void api.current.askAudio(context, wav, abort.signal, (next) => {
               if (current()) setPhase(next);
             }, requestScope).then((result) => {
-              if (current()) accept(result, 'App microphone recording', 'wearable');
+              if (current()) accept(result, audioSource === 'board' ? 'Board microphone recording' : 'App microphone recording', 'wearable');
             }).catch((cause) => fail(cause instanceof Error ? cause : new Error('Audio request failed.')))
               .finally(() => { if (current()) setBusy(false); });
           },
-        });
+        };
+        const capture = audioSource === 'board' ? wearable.capture(callbacks) : await microphone.start(callbacks);
         if (current()) micCapture.current = capture; else capture.cancel();
       } catch (cause) { fail(cause instanceof Error ? cause : new Error('Could not start microphone.')); }
     };
@@ -284,8 +289,8 @@ export default function Home() {
       {devices.map((found) => <Button key={found.id} label={`Connect ${found.name} (${found.id.slice(-8)})`} disabled={deviceBusy} secondary onPress={() => void connect(found)} />)}
     </Step>
     <Step number={2} title="Audio input">
-      <Label accessibilityLiveRegion="polite">{recording ? `Recording app microphone: ${seconds.toFixed(1)} s` : armed ? 'Microphone armed; waiting for PCB START' : 'Microphone not armed'}</Label>
-      <Button label={armed ? 'Disarm microphone' : 'Enable app microphone / PCB controls'} disabled={!device || !started || busy}
+      <Label accessibilityLiveRegion="polite">{recording ? `Recording ${audioSource === 'board' ? 'board' : 'app'} microphone: ${seconds.toFixed(1)} s` : armed ? 'Microphone armed; waiting for PCB START' : 'Microphone not armed'}</Label>
+      <Button label={armed ? 'Disarm microphone' : `Enable ${audioSource === 'board' ? 'board' : 'app'} microphone / PCB controls`} disabled={!device || !started || busy}
         onPress={() => armed ? setArmed(false) : void armMicrophone()} />
       <Button label={scope === 'record' ? 'Mode: sample record retrieval' : 'Mode: conversation'} secondary disabled={busy}
         onPress={() => setScope(scope === 'record' ? 'conversation' : 'record')} />

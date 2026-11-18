@@ -4,6 +4,8 @@ import { toByteArray } from 'base64-js';
 import type { BleManager, Device, Subscription } from 'react-native-ble-plx';
 import { parsePcbControl } from './pcbControls';
 import { pcmToWav } from './audio';
+import { audioSource } from './audioSource';
+import { BOARD_AUDIO, captureBoardAudio } from './boardAudio';
 import type { Capture, CaptureCallbacks, Wearable, WearableDevice } from './wearableTypes';
 
 const SERVICE = '0000180d-0000-1000-8000-00805f9b34fb';
@@ -90,6 +92,10 @@ export function createWearable(): Wearable {
         if (!characteristics.some((value) => value.uuid.toLowerCase() === AUDIO && value.isNotifiable)) {
           throw new Error('Device does not expose the expected TIBBY microphone characteristic.');
         }
+        if (audioSource === 'board' && !characteristics.some((value) => value.uuid.toLowerCase() === BOARD_AUDIO && value.isNotifiable)) {
+          throw new Error('This firmware does not support board audio. Use the phone-mic build or merge the board-audio firmware.');
+        }
+        if (audioSource === 'board') await peripheral.writeCharacteristicWithResponseForService(SERVICE, BOARD_AUDIO, 'AQ==');
         if (current !== generation) throw new Error('Connection cancelled.');
         device = peripheral;
         connection = activeManager.onDeviceDisconnected(id, () => {
@@ -116,6 +122,21 @@ export function createWearable(): Wearable {
     capture(callbacks: CaptureCallbacks) {
       if (!device) throw new Error('Connect to the wearable first.');
       capture?.cancel();
+      if (audioSource === 'board') {
+        const target = device;
+        const result = captureBoardAudio(callbacks, (receive, fail) => {
+          const listener = target.monitorCharacteristicForService(SERVICE, BOARD_AUDIO, (error, value) => {
+            if (error) { fail(new Error(error.message)); return; }
+            if (value?.value) {
+              try { receive(toByteArray(value.value)); }
+              catch { fail(new Error('Invalid board audio notification.')); }
+            }
+          });
+          return () => listener.remove();
+        });
+        capture = result;
+        return result;
+      }
       const chunks: Uint8Array[] = [];
       let bytes = 0;
       let ended = false;

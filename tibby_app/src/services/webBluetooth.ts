@@ -1,3 +1,4 @@
+import { BOARD_AUDIO, captureBoardAudio } from './boardAudio.ts';
 import { parsePcbControl } from './pcbControls.ts';
 import type { Capture, CaptureCallbacks, Wearable } from './wearableTypes';
 
@@ -8,6 +9,7 @@ const AUDIO = '00002a37-0000-1000-8000-00805f9b34fb';
 export interface WebCharacteristic extends EventTarget {
   value?: DataView;
   properties: { notify?: boolean };
+  writeValueWithResponse?(value: Uint8Array): Promise<void>;
   startNotifications(): Promise<WebCharacteristic>;
   stopNotifications(): Promise<WebCharacteristic>;
 }
@@ -27,9 +29,10 @@ export interface WebBluetooth {
 }
 
 export function createWebWearable(bluetooth: WebBluetooth | undefined,
-  makeWav: (pcm: Uint8Array) => Uint8Array): Wearable {
+  makeWav: (pcm: Uint8Array) => Uint8Array, source: 'phone' | 'board' = 'phone'): Wearable {
   let selected: WebDevice | undefined;
   let microphone: WebCharacteristic | undefined;
+  let boardAudio: WebCharacteristic | undefined;
   let capture: Capture | undefined;
   let disconnected: (() => void) | undefined;
   let stopControls: (() => void) | undefined;
@@ -43,7 +46,7 @@ export function createWebWearable(bluetooth: WebBluetooth | undefined,
     stopControls?.(); stopControls = undefined;
     capture?.cancel(); capture = undefined;
     if (selected && disconnected) selected.removeEventListener('gattserverdisconnected', disconnected);
-    disconnected = undefined; microphone = undefined;
+    disconnected = undefined; microphone = undefined; boardAudio = undefined;
     selected?.gatt?.disconnect(); selected = undefined;
   }
   return {
@@ -69,12 +72,20 @@ export function createWebWearable(bluetooth: WebBluetooth | undefined,
         const service = await server.getPrimaryService(SERVICE);
         const characteristic = await service.getCharacteristic(AUDIO);
         if (!characteristic.properties.notify) throw new Error('The wearable does not expose microphone notifications.');
+        let boardCharacteristic: WebCharacteristic | undefined;
+        if (source === 'board') {
+          try { boardCharacteristic = await service.getCharacteristic(BOARD_AUDIO); }
+          catch { throw new Error('This firmware does not support board audio. Use the phone-mic build or merge the board-audio firmware.'); }
+          if (!boardCharacteristic.properties.notify || !boardCharacteristic.writeValueWithResponse) throw new Error('Board audio control is unavailable.');
+          await boardCharacteristic.writeValueWithResponse(new Uint8Array([1]));
+        }
         if (current !== generation) throw new Error('Connection cancelled.');
+        boardAudio = boardCharacteristic;
         microphone = characteristic;
         disconnected = () => {
           if (selected !== target) return;
           stopControls?.(); stopControls = undefined;
-          generation += 1; capture?.cancel(); capture = undefined; microphone = undefined;
+          generation += 1; capture?.cancel(); capture = undefined; microphone = undefined; boardAudio = undefined;
           target.removeEventListener('gattserverdisconnected', disconnected!);
           disconnected = undefined; selected = undefined; onDisconnect();
         };
@@ -91,6 +102,26 @@ export function createWebWearable(bluetooth: WebBluetooth | undefined,
       const characteristic = microphone;
       if (!characteristic || !selected?.gatt?.connected) throw new Error('Connect to the wearable first.');
       capture?.cancel();
+      if (source === 'board') {
+        const audio = boardAudio;
+        if (!audio) throw new Error('Board audio is unavailable.');
+        const result = captureBoardAudio(callbacks, (receive, fail) => {
+          let active = true;
+          const listener = () => {
+            const value = audio.value;
+            if (active && value) receive(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+          };
+          audio.addEventListener('characteristicvaluechanged', listener);
+          void queue(async () => { if (active) await audio.startNotifications(); })
+            .catch(() => { if (active) fail(new Error('Could not subscribe to board audio. Reconnect.')); });
+          return () => {
+            active = false; audio.removeEventListener('characteristicvaluechanged', listener);
+            void queue(() => audio.stopNotifications()).catch(() => undefined);
+          };
+        });
+        capture = result;
+        return result;
+      }
       const chunks: Uint8Array[] = [];
       let bytes = 0; let ended = false;
       const finish = (cancelled = false, error?: Error) => {
