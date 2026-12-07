@@ -121,8 +121,11 @@ import { captureBoardAudio, BOARD_AUDIO } from '../src/services/boardAudio';
     }
     wantConnected = true;
     device.addEventListener("gattserverdisconnected", onDisconnected);
+    setConn("connecting", "Connecting...");
+    if ($("source").value === "phone") {
+      await getMic().then(releaseMic).catch(() => {});
+    }
     await connectGatt();
-    await getMic().then(releaseMic).catch(() => {});   // ask permission now, then close the mic
     keepAwake();
   }
 
